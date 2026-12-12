@@ -262,6 +262,7 @@ public enum UsageError: Error, LocalizedError, Sendable, Equatable {
 public struct PollState: Sendable {
     public var nextAttempt = Date.distantPast
     public var failures = 0
+    public private(set) var sessionRejections = 0
     public private(set) var lastSuccess: Date?
     public init() {}
     public static let refreshInterval: TimeInterval = 60
@@ -272,7 +273,7 @@ public struct PollState: Sendable {
         return earlyManualRead || now >= nextAttempt
     }
     public mutating func succeeded(at now: Date, interval: TimeInterval = Self.refreshInterval) {
-        failures = 0; lastSuccess = now
+        failures = 0; sessionRejections = 0; lastSuccess = now
         nextAttempt = now.addingTimeInterval(interval.isFinite && interval >= Self.manualRefreshInterval ? interval : Self.refreshInterval)
     }
     /// Change healthy cadence without making another read or shortening provider backoff.
@@ -281,7 +282,8 @@ public struct PollState: Sendable {
         let delay = interval.isFinite && interval >= Self.manualRefreshInterval ? interval : Self.refreshInterval
         nextAttempt = lastSuccess.addingTimeInterval(delay)
     }
-    public mutating func failed(_ error: Error, at now: Date) {
+    public mutating func failed(_ error: Error, at now: Date, retrySession: Bool = false) {
+        sessionRejections = retrySession && error as? UsageError == .authentication ? min(3, sessionRejections + 1) : 0
         failures = min(failures + 1, 5)
         var delay = min(3600.0, 300 * pow(2, Double(failures - 1)))
         if case UsageError.rateLimited(let retry) = error, retry.isFinite, retry >= 0 {
@@ -289,6 +291,8 @@ public struct PollState: Sendable {
             delay = max(delay, min(retry, 7 * 86400))
         }
         if error as? UsageError == .authentication || error as? UsageError == .missingCredential || error as? UsageError == .forbidden { delay = 3600 }
+        if sessionRejections == 1 { delay = 60 }
+        if sessionRejections == 2 { delay = 180 }
         nextAttempt = now.addingTimeInterval(delay)
     }
 }

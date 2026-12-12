@@ -66,10 +66,10 @@ private final class GrokRPC {
     private var decoder = GrokLineDecoder(); private var sequence = 0; private var stopped = false
     private let deadline: Date
     private var totalBytes = 0
-    init(executable: URL, directory: URL, timeout: TimeInterval) throws {
+    init(executable: URL, directory: URL, timeout: TimeInterval, leader: URL? = nil) throws {
         deadline = Date().addingTimeInterval(timeout)
         process.executableURL = executable
-        process.arguments = ["agent", "--no-leader", "stdio"]
+        process.arguments = leader.map { ["agent", "--leader", "--leader-socket", $0.path, "stdio"] } ?? ["agent", "--no-leader", "stdio"]
         // Never inherit an API token that silently changes which account is measured.
         process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8", "NO_COLOR": "1"]
@@ -121,7 +121,13 @@ private final class GrokRPC {
             let value = try next()
             if let id = value["id"] as? Int, id == sequence, value["method"] == nil {
                 if let error = value["error"] as? [String: Any] {
-                    if error["code"] as? Int == -32000 { throw UsageError.authentication }
+                    if error["code"] as? Int == -32000 {
+                        let message = (error["message"] as? String ?? "").lowercased()
+                        if ["authentication required", "unauthenticated", "not authenticated", "not logged in", "token expired", "expired token"].contains(where: message.contains) {
+                            throw UsageError.authentication
+                        }
+                        throw UsageError.server
+                    }
                     throw UsageError.unavailable("Grok could not read account quota. Check CLI sign-in, version, and organization access.")
                 }
                 guard let result = value["result"] as? [String: Any] else { throw UsageError.invalidData }
@@ -151,7 +157,15 @@ private final class GrokRPC {
 public struct GrokAdapter: UsageAdapter {
     public let executable: URL
     public let timeout: TimeInterval
-    public init(executable: URL, timeout: TimeInterval = 35) { self.executable = executable; self.timeout = timeout }
+    let leaderSocket: URL
+    public init(executable: URL, timeout: TimeInterval = 35) {
+        self.init(executable: executable, timeout: timeout, leaderSocket: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok/leader.sock"))
+    }
+    init(executable: URL, timeout: TimeInterval, leaderSocket: URL) {
+        self.executable = executable
+        self.timeout = timeout
+        self.leaderSocket = leaderSocket
+    }
     public static func findExecutable() -> URL? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return ["\(home)/.grok/bin/grok", "/opt/homebrew/bin/grok", "/usr/local/bin/grok"]
@@ -166,10 +180,23 @@ public struct GrokAdapter: UsageAdapter {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ai-llowance-quota-\(UUID().uuidString)")
             try Paths.prepare(directory)
             defer { try? FileManager.default.removeItem(at: directory) }
-            let rpc = try GrokRPC(executable: executable, directory: directory, timeout: timeout)
+            var rpc = try GrokRPC(executable: executable, directory: directory, timeout: timeout)
             defer { rpc.stop() }
             try rpc.initialize()
-            let before = try rpc.identity()
+            let before: String
+            do { before = try rpc.identity() }
+            catch UsageError.authentication {
+                // An existing shared leader can retain the pinned login after a fresh
+                // CLI process loses it. Never discover or bind an account this way.
+                var info = stat()
+                guard account.expectedIdentity != nil, lstat(leaderSocket.path, &info) == 0,
+                      info.st_mode & S_IFMT == S_IFSOCK, info.st_uid == getuid() else { throw UsageError.authentication }
+                try Task.checkCancellation()
+                rpc.stop()
+                rpc = try GrokRPC(executable: executable, directory: directory, timeout: timeout, leader: leaderSocket)
+                try rpc.initialize()
+                before = try rpc.identity()
+            }
             if let expected = account.expectedIdentity, before.caseInsensitiveCompare(expected) != .orderedSame {
                 throw UsageError.accountChanged(expected)
             }

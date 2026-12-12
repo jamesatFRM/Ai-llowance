@@ -34,15 +34,29 @@ private struct IdentityRaceFixture {
                     "result": "Current session: 25% used\nCurrent week (all models): 50% used"}))
         else:
             after = False
+            renewed = False
             for line in sys.stdin:
                 request = json.loads(line)
                 method = request["method"]
                 if method == "initialized": continue
                 if method == "initialize": result = {}
                 elif method == "account/read":
-                    assert request["params"]["refreshToken"] == (not after)
-                    result = {"account": None if mode == "logout" and after else {"type": "chatgpt", "email": identity(after)}}
+                    renew = request["params"]["refreshToken"]
+                    account = {"type": "chatgpt", "email": identity(after)}
+                    if mode in ["expired","renew-switch"]:
+                        if renew:
+                            assert not renewed
+                            renewed = True
+                        if renewed and mode == "renew-switch": account["email"] = "another@example.com"
+                        result = {"account": account}
+                    elif mode == "renew" and not after:
+                        result = {"account": account if renew else None}
+                    else:
+                        result = {"account": None if renew or (mode == "logout" and after) else account}
                 elif method == "account/rateLimits/read":
+                    if mode in ["expired","renew-switch"] and not renewed:
+                        print(json.dumps({"id":request["id"],"error":{"code":401,"message":"Unauthorized"}}),flush=True)
+                        continue
                     open(marker, "w").close()
                     after = True
                     if mode == "notification":
@@ -72,7 +86,7 @@ private struct IdentityRaceFixture {
         for mode in ["switch", "logout"] {
             let fixture = try IdentityRaceFixture(provider: provider, mode: mode)
             defer { fixture.clean() }
-            await #expect(throws: UsageError.accountChanged("first@example.com")) {
+            await #expect(throws: mode == "logout" ? UsageError.authentication : .accountChanged("first@example.com")) {
                 try await fixture.fetch(provider: provider)
             }
             #expect(FileManager.default.fileExists(atPath: fixture.quotaMarker.path))
@@ -119,7 +133,27 @@ private struct IdentityRaceFixture {
 @Test func codexRejectsAccountChangeNotificationEvenIfEmailReturnsToOriginal() async throws {
     let fixture = try IdentityRaceFixture(provider: "codex", mode: "notification")
     defer { fixture.clean() }
-    await #expect(throws: UsageError.accountChanged("first@example.com")) {
+    await #expect(throws: UsageError.server) {
         try await fixture.fetch(provider: "codex", expected: "first@example.com")
     }
+}
+
+@Test func codexCanRecoverWhenTheFirstAccountReadIsEmpty() async throws {
+    let fixture = try IdentityRaceFixture(provider: "codex", mode: "renew")
+    defer { fixture.clean() }
+    let reading = try await fixture.fetch(provider: "codex", expected: "first@example.com")
+    #expect(reading.windows.first?.remainingPercent == 75)
+}
+
+@Test func codexRenewsAnExpiredQuotaSessionOnceAndRechecksItsIdentity() async throws {
+    let recovered = try IdentityRaceFixture(provider: "codex", mode: "expired")
+    defer { recovered.clean() }
+    let reading = try await recovered.fetch(provider: "codex", expected: "first@example.com")
+    #expect(reading.windows.first?.remainingPercent == 75)
+    let wrong = try IdentityRaceFixture(provider: "codex", mode: "renew-switch")
+    defer { wrong.clean() }
+    await #expect(throws: UsageError.accountChanged("first@example.com")) {
+        try await wrong.fetch(provider: "codex", expected: "first@example.com")
+    }
+    #expect(!FileManager.default.fileExists(atPath: wrong.quotaMarker.path))
 }

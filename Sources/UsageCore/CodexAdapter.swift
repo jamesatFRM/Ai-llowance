@@ -77,7 +77,12 @@ final class CodexRPC {
         while true {
             let message = try next()
             if let id = message["id"] as? Int, id == sequence, message["method"] == nil {
-                if message["error"] != nil {
+                if let error = message["error"] as? [String: Any] {
+                    let detail = (error["message"] as? String ?? "").lowercased()
+                    if (method == "account/read" || method == "account/rateLimits/read") &&
+                        (error["code"] as? Int == 401 || ["401 unauthorized", "token expired", "token has expired", "unauthenticated"].contains(where: detail.contains)) {
+                        throw UsageError.authentication
+                    }
                     // Raw provider errors can contain credentials or other private data.
                     throw UsageError.unavailable("Codex could not complete \(method). Check sign-in and CLI compatibility.")
                 }
@@ -117,7 +122,15 @@ public struct CodexAdapter: UsageAdapter {
             let rpc = try CodexRPC(executable: executable, home: home, existing: account.usesExistingCodex, timeout: 25)
             defer { rpc.stop() }
             try rpc.initialize()
-            let info = try rpc.call("account/read", params: ["refreshToken": true])
+            // Some signed-in Codex clients can read limits but cannot force a token renewal.
+            var info: [String: Any]
+            do { info = try rpc.call("account/read", params: ["refreshToken": false]) }
+            catch UsageError.authentication { info = [:] }
+            var renewed = false
+            if info["account"] as? [String: Any] == nil {
+                renewed = true
+                info = try rpc.call("account/read", params: ["refreshToken": true])
+            }
             guard let identity = info["account"] as? [String: Any] else { throw UsageError.authentication }
             guard identity["type"] as? String == "chatgpt" else {
                 throw UsageError.unavailable("This Codex profile uses API billing. Connect an OpenAI API spending account instead, or sign in with ChatGPT.")
@@ -126,17 +139,35 @@ public struct CodexAdapter: UsageAdapter {
             if let expected = CodexIdentity.normalized(account.expectedIdentity), expected != before {
                 throw UsageError.accountChanged(expected)
             }
-            let accountRevision = rpc.accountRevision
-            let response = try rpc.call("account/rateLimits/read")
-            // An existing CLI profile can be signed into another account while the
-            // request is running. Do not label its new quota with the old identity.
-            let after = try rpc.call("account/read", params: ["refreshToken": false])["account"] as? [String: Any]
-            guard rpc.accountRevision == accountRevision, after?["type"] as? String == "chatgpt",
-                  CodexIdentity.normalized(after?["email"] as? String) == before else {
-                throw UsageError.accountChanged(account.expectedIdentity ?? before)
+            // The app-server can deliver its startup account notification after the
+            // initial reply. Discard that entire observation and start a fresh one.
+            var discardedObservation = false
+            while true {
+                let revision = rpc.accountRevision
+                let response: [String: Any]
+                do { response = try rpc.call("account/rateLimits/read") }
+                catch UsageError.authentication where !renewed {
+                    renewed = true
+                    let refreshed = try rpc.call("account/read", params: ["refreshToken": true])
+                    guard let identity = refreshed["account"] as? [String: Any] else { throw UsageError.authentication }
+                    guard identity["type"] as? String == "chatgpt", CodexIdentity.normalized(identity["email"] as? String) == before else {
+                        throw UsageError.accountChanged(account.expectedIdentity ?? before)
+                    }
+                    continue
+                }
+                let after = try rpc.call("account/read", params: ["refreshToken": false])["account"] as? [String: Any]
+                guard let after else { throw UsageError.authentication }
+                guard after["type"] as? String == "chatgpt",
+                      CodexIdentity.normalized(after["email"] as? String) == before else {
+                    throw UsageError.accountChanged(account.expectedIdentity ?? before)
+                }
+                if revision == rpc.accountRevision {
+                    let data = try JSONSerialization.data(withJSONObject: response)
+                    return try UsageParser.codex(data, at: now, identity: before)
+                }
+                if discardedObservation { throw UsageError.server }
+                discardedObservation = true
             }
-            let data = try JSONSerialization.data(withJSONObject: response)
-            return try UsageParser.codex(data, at: now, identity: before)
         }
         return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }

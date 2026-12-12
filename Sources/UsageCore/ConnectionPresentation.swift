@@ -19,9 +19,15 @@ public struct ConnectionPresentation: Equatable, Sendable {
             Self(title: title, detail: detail, symbol: symbol, needsAction: action, saved: saved && snapshot != nil)
         }
         if !enabled { return state("Paused", age, "pause.circle") }
+        if refreshing && reconnect && !offline {
+            return state("Checking sign-in…", age, "arrow.triangle.2.circlepath")
+        }
         if reconnect {
+            if case .accountChanged = failure { return state("Wrong account", "Sign in with the saved account", "person.crop.circle.badge.exclamationmark", action: true) }
+            if case .duplicateAccount = failure { return state("Already connected", "Choose a different account", "person.2", action: true) }
             if failure == .forbidden { return state("Check access", "This credential needs permission to read usage", "lock", action: true) }
             if kind.isAPI { return state("Update API key", "Replace this account’s missing or expired key", "key", action: true) }
+            if kind == .grokSubscription { return state("Sign in to Grok", "Use the same Grok CLI account and team", "person.crop.circle.badge.exclamationmark", action: true) }
             return state("Reconnect required", "Sign in with this account’s saved email", "person.crop.circle.badge.exclamationmark", action: true)
         }
         if offline { return state("Offline", age + " · retries when online", "wifi.slash") }
@@ -35,6 +41,7 @@ public struct ConnectionPresentation: Equatable, Sendable {
             } ?? "Retrying automatically"
             if networkFailure { return state("Connection interrupted", age + " · " + retry, "wifi.exclamationmark") }
             switch failure {
+            case .authentication: return state("Rechecking sign-in", age + " · " + retry, "arrow.clockwise")
             case .rateLimited: return state("Provider busy", age + " · " + retry, "clock")
             case .timeout: return state("Connection timed out", age + " · " + retry, "wifi.exclamationmark")
             case .server: return state("Provider unavailable", age + " · " + retry, "cloud")

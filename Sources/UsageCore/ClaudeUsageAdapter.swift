@@ -40,7 +40,8 @@ public struct ClaudeUsageAdapter: UsageAdapter, Sendable {
         // /usage runs separately from auth status. A sign-in change during that
         // interval must invalidate the reading rather than relabel another account.
         let after = try await connection.authIdentity(account: account)
-        guard after.signedIn, CodexIdentity.normalized(after.email) == before, after.orgID == identity.orgID else {
+        guard after.signedIn, let finalEmail = CodexIdentity.normalized(after.email) else { throw UsageError.authentication }
+        guard finalEmail == before, after.orgID == identity.orgID else {
             throw UsageError.accountChanged(account.expectedIdentity ?? before)
         }
         snapshot.identity = before
