@@ -545,6 +545,7 @@ final class AppStore: ObservableObject {
     func setDropdownRoomyRows(_ value: Bool) { updateMenu { $0.dropdownRoomyRows = value } }
     func setDetailedQuotaLabels(_ value: Bool) { updateMenu { $0.detailedQuotaLabels = value } }
     func setColorByAllowance(_ value: Bool) { updateMenu { $0.colorByAllowance = value } }
+    func setCompactMenuBar(_ value: Bool) { updateMenu { $0.compactMenuBar = value } }
     func setShowAccountNames(_ value: Bool) { updateMenu { $0.showAccountNames = value } }
     func setMenuDisplay(_ value: MenuDisplay) { updateMenu { $0.display = value } }
     func setMenuAggregation(_ value: MenuAggregation) { updateMenu { $0.aggregation = value } }

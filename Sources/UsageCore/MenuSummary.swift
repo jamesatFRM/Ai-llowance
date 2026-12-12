@@ -62,6 +62,7 @@ public struct MenuPreferences: Codable, Equatable, Sendable {
     public var dropdownTransparency: Double = 0.75
     public var display: MenuDisplay = .byAccount
     public var aggregation: MenuAggregation = .average
+    public var compactMenuBar = false
     public var showAccountNames = true
     public var showSessionInMenuBar = true
     public var weeklyMenuLabel: WeeklyMenuLabel = .short
@@ -86,7 +87,7 @@ public struct MenuPreferences: Codable, Equatable, Sendable {
     public var dashboardAccountOrder: [UUID] = []
     public var collapsedDashboardSummaries: Set<String> = []
     public init() {}
-    private enum CodingKeys: String, CodingKey { case dashboardLayout, collapsedDashboardSummaries, secondResetReminderEnabled, secondResetReminderLeadHours, secondResetReminderMinimumPercent, resetRemindersEnabled, resetReminderLeadHours, resetReminderMinimumPercent, dashboardAccountOrder, dropdownShowRecentUsage, dashboardTransparency, dropdownTransparency, liquidGlass, accountOrder, dashboardChartFullScale, dashboardChartStyle, dropdownShowEmails, dropdownShowResets, dropdownShowBars, dropdownShowHeadings, dropdownRoomyRows, sessionMenuLabel, weeklyMenuLabel, showSessionInMenuBar, colorByAllowance, theme, display, aggregation, showAccountNames, detailedQuotaLabels, allAccounts, selectedAccountIDs }
+    private enum CodingKeys: String, CodingKey { case compactMenuBar, dashboardLayout, collapsedDashboardSummaries, secondResetReminderEnabled, secondResetReminderLeadHours, secondResetReminderMinimumPercent, resetRemindersEnabled, resetReminderLeadHours, resetReminderMinimumPercent, dashboardAccountOrder, dropdownShowRecentUsage, dashboardTransparency, dropdownTransparency, liquidGlass, accountOrder, dashboardChartFullScale, dashboardChartStyle, dropdownShowEmails, dropdownShowResets, dropdownShowBars, dropdownShowHeadings, dropdownRoomyRows, sessionMenuLabel, weeklyMenuLabel, showSessionInMenuBar, colorByAllowance, theme, display, aggregation, showAccountNames, detailedQuotaLabels, allAccounts, selectedAccountIDs }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         dashboardLayout = try values.decodeIfPresent(DashboardLayoutPreferences.self, forKey: .dashboardLayout) ?? DashboardLayoutPreferences()
@@ -98,6 +99,7 @@ public struct MenuPreferences: Codable, Equatable, Sendable {
         theme = try values.decodeIfPresent(AppTheme.self, forKey: .theme) ?? .automatic
         display = try values.decodeIfPresent(MenuDisplay.self, forKey: .display) ?? .byAccount
         aggregation = try values.decodeIfPresent(MenuAggregation.self, forKey: .aggregation) ?? .average
+        compactMenuBar = try values.decodeIfPresent(Bool.self, forKey: .compactMenuBar) ?? false
         showAccountNames = try values.decodeIfPresent(Bool.self, forKey: .showAccountNames) ?? true
         showSessionInMenuBar = try values.decodeIfPresent(Bool.self, forKey: .showSessionInMenuBar) ?? true
         weeklyMenuLabel = try values.decodeIfPresent(WeeklyMenuLabel.self, forKey: .weeklyMenuLabel) ?? .short
