@@ -153,18 +153,31 @@ public struct ClaudeConnection: Sendable {
         }
         if logout { script += "\n\(cli) auth logout\n" }
         else {
-            if login { script += "\n\(cli) auth login --claudeai\n" }
+            let fallback = ShellQuote.argument(profile.appendingPathComponent(".credentials.json").path)
             if account.usesExistingClaude != true {
                 script += """
 
-                if [ -f \(ShellQuote.argument(profile.appendingPathComponent(".credentials.json").path)) ]; then
-                  \(cli) auth logout >/dev/null 2>&1 || true
-                  /bin/rm -f \(ShellQuote.argument(profile.appendingPathComponent(".credentials.json").path))
-                  printf '%s\\n' 'Claude could not store this new sign-in in Keychain. Unlock your login Keychain, then click Sign in again in Ai-llowance.'
-                  read -r 'usagebar_done?Press Return to close.'
+                if [ -e \(fallback) ]; then
+                  printf '%s\\n' 'This profile contains credentials stored outside Keychain. Secure the profile in Claude Code before continuing.'
                   exit 1
                 fi
                 """
+            }
+            if login {
+                script += "\nlogin_result=0\n\(cli) auth login --claudeai || login_result=$?\n"
+                if account.usesExistingClaude != true {
+                    // Discard only a fallback created during this login. Revoking the
+                    // provider session here can sign another working client out.
+                    script += """
+
+                    if [ -f \(fallback) ]; then
+                      /bin/rm -f \(fallback)
+                      printf '%s\\n' 'Claude could not save this sign-in in Keychain. Unlock your login Keychain and retry.'
+                      exit 1
+                    fi
+                    """
+                }
+                script += "\nif [ \"$login_result\" -ne 0 ]; then exit \"$login_result\"; fi\n"
             }
             if loginOnly {
                 script += "\nprintf '%s\\n' 'Sign-in complete. You can close this Terminal window. Ai-llowance will now read your limits automatically.'\n"

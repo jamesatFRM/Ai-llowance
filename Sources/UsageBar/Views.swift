@@ -165,9 +165,9 @@ struct Dashboard: View {
                 Spacer()
                 if store.refreshing { ProgressView().controlSize(.mini) }
                 Text(store.refreshSummary).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                Button { store.refresh(force: true) } label: { Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .medium)).frame(width: 22, height: 22) }
+                Button { store.refreshFromToolbar() } label: { Image(systemName: "arrow.clockwise").font(.system(size: 10, weight: .medium)).frame(width: 22, height: 22) }
                     .buttonStyle(QuietButtonStyle()).help("Refresh (respects provider backoff)")
-                    .accessibilityLabel("Refresh accounts").disabled(store.refreshing || store.paused || store.demo)
+                    .accessibilityLabel("Refresh accounts").disabled(store.refreshing || store.paused || store.demo || store.offline)
             }.padding(.horizontal, 9).padding(.top, 1)
             if store.accounts.isEmpty {
                 VStack(alignment: .leading, spacing: 9) {
@@ -204,43 +204,8 @@ struct Dashboard: View {
     }
 
     private func manage(_ account: Account) { store.selectedAccountID = account.id; manage() }
-    private var attentionAccounts: [Account] {
-        Array(store.accounts.enumerated().filter { _, account in
-            guard account.enabled else { return false }
-            let status = readingStatus(account)
-            return store.needsSignIn(account) || store.errors[account.id] != nil || status.state == .restricted || status.state == .exhausted
-        }.sorted { lhs, rhs in
-            let left = store.needsSignIn(lhs.element) || store.errors[lhs.element.id] != nil
-            let right = store.needsSignIn(rhs.element) || store.errors[rhs.element.id] != nil
-            return left == right ? lhs.offset < rhs.offset : left
-        }.prefix(3).map(\.element))
-    }
-    private func readingStatus(_ account: Account) -> AllowanceStatus {
-        AllowanceStatus.evaluate(snapshot: store.snapshots[account.id], kind: account.kind, now: store.now, hasError: store.errors[account.id] != nil)
-    }
     private var providerContent: some View {
         VStack(spacing: 8) {
-            if !attentionAccounts.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 5) {
-                        Circle().fill(Color.orange).frame(width: 4, height: 4)
-                        Text("Needs attention").font(.system(size: 9, weight: .semibold)).textCase(.uppercase).tracking(0.6)
-                    }.foregroundStyle(.secondary)
-                    ForEach(attentionAccounts) { account in
-                        let status = readingStatus(account)
-                        Button { manage(account) } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: store.needsSignIn(account) ? "person.crop.circle.badge.exclamationmark" : status.symbol)
-                                    .frame(width: 14).foregroundStyle(.orange)
-                                Text(account.name).fontWeight(.medium).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(store.connectionState(account).title).foregroundStyle(.secondary).lineLimit(1)
-                                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
-                            }.font(.system(size: 11)).contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                }.padding(11).modifier(InsetSurface(tint: .orange))
-            }
             ForEach(MenuProvider.allCases, id: \.self) { provider in
                 let accounts = store.accounts.filter { $0.kind.provider == provider }
                 if !accounts.isEmpty {
@@ -296,11 +261,11 @@ private struct CompactAccountRow: View {
         return parts.compactMap { $0 }.joined(separator: ", ")
     }
     private var detail: String {
+        if !account.enabled { return "Paused" }
         if let connection, connection.saved || connection.needsAction || status.state == .exhausted || snapshot == nil {
             let period = window.map { ReadingPresentation.windowLabel($0) + " · " } ?? ""
             return period + connection.title + " · " + connection.detail
         }
-        if !account.enabled { return "Paused" }
         if error != nil { return snapshot == nil ? "Check connection" : "Last known · refresh failed" }
         if cached { return "Saved reading · checking for update" }
         if status.state == .stale { return "Last known · waiting for update" }
@@ -326,7 +291,7 @@ private struct CompactAccountRow: View {
                             .foregroundStyle(.secondary).frame(width: 12)
                     }
                     HStack(spacing: 7) {
-                        Text(detail).font(.system(size: 9)).foregroundStyle(error != nil || status.state == .restricted ? Color.orange : Color.secondary).lineLimit(connection?.saved == true || connection?.needsAction == true || status.state == .exhausted ? 2 : 1)
+                        Text(detail).font(.system(size: 9)).foregroundStyle(connection?.needsAction == true || status.state == .restricted ? Color.orange : Color.secondary).lineLimit(connection?.saved == true || connection?.needsAction == true || status.state == .exhausted ? 2 : 1)
                         Spacer(minLength: 2)
                         VStack(alignment: .trailing, spacing: 3) {
                             if dropdownPreferences.dropdownShowRecentUsage {
@@ -752,10 +717,10 @@ struct AccountsView: View {
                     Text("24 hours").tag(24); Text("7 days").tag(168)
                 }.pickerStyle(.segmented).labelsHidden().frame(width: historyWidth >= 800 ? 146 : 128)
             }
-            Button { store.rediscoverTools(); store.refresh(force: true) } label: {
+            Button { store.refreshFromToolbar() } label: {
                 Image(systemName: "arrow.clockwise").frame(width: 28, height: 28)
             }.buttonStyle(QuietButtonStyle()).help("Refresh · " + store.refreshSummary)
-                .accessibilityLabel("Refresh accounts").disabled(store.demo || store.paused || store.refreshing)
+                .accessibilityLabel("Refresh accounts").disabled(store.demo || store.paused || store.refreshing || store.offline)
         }.padding(.horizontal, 12).padding(.vertical, 8)
     }
     private func scrollToSelected(_ proxy: ScrollViewProxy) {

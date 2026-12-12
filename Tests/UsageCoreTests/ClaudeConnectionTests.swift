@@ -103,7 +103,7 @@ private struct SetupFixture {
     #expect(!FileManager.default.fileExists(atPath: fixture.config.appendingPathComponent("settings.json").path))
 }
 
-@Test func newClaudeLoginRejectsProviderPlaintextFallback() throws {
+@Test func openingClaudeRefusesPlaintextWithoutRevokingOrDeletingAnExistingSession() throws {
     let fixture = try SetupFixture(); defer { fixture.cleanup() }
     let account = Account(name: "New", kind: .claudeCode)
     try fixture.connection.install(account: account)
@@ -118,7 +118,8 @@ private struct SetupFixture {
     try process.run(); try input.fileHandleForWriting.write(contentsOf: Data("\n".utf8)); try input.fileHandleForWriting.close()
     process.waitUntilExit()
     #expect(process.terminationStatus != 0)
-    #expect(try String(contentsOf: log, encoding: .utf8) == "auth logout")
+    #expect(!FileManager.default.fileExists(atPath: log.path))
+    #expect(try Data(contentsOf: fallback) == Data("dummy-test-only".utf8))
 }
 
 @Test func claudeAuthStatusDistinguishesSignInFromQuotaAvailability() async throws {
@@ -163,4 +164,27 @@ private struct SetupFixture {
     #expect(process.terminationStatus == 0)
     #expect(try String(contentsOf: log, encoding: .utf8) == "auth login --claudeai\n")
     #expect(!FileManager.default.fileExists(atPath: fixture.connection.config(account).appendingPathComponent("settings.json").path))
+}
+
+@Test func failedClaudeLoginRemovesOnlyNewPlaintextAndNeverCallsLogout() throws {
+    let fixture = try SetupFixture(); defer { fixture.cleanup() }
+    let account = Account(name: "New", kind: .claudeCode)
+    try fixture.connection.install(account: account)
+    let marker = fixture.root.appendingPathComponent("calls")
+    let fallback = fixture.connection.config(account).appendingPathComponent(".credentials.json")
+    let fake = """
+    #!/bin/sh
+    echo "$*" >> \(ShellQuote.argument(marker.path))
+    echo fixture > \(ShellQuote.argument(fallback.path))
+    exit 1
+    """
+    try fake.write(to: fixture.cli, atomically: true, encoding: .utf8)
+    let launcher = try fixture.connection.launcher(account: account, login: true, loginOnly: true)
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/zsh"); process.arguments = ["-f", launcher.path]
+    process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice
+    try process.run(); process.waitUntilExit()
+    #expect(process.terminationStatus != 0)
+    #expect(!FileManager.default.fileExists(atPath: fallback.path))
+    #expect(try String(contentsOf: marker, encoding: .utf8) == "auth login --claudeai\n")
 }

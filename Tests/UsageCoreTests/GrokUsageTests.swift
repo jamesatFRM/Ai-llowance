@@ -71,15 +71,18 @@ private func grokFixture(_ directory: URL, mode: String) throws -> URL {
         request = json.loads(line)
         assert request['method'] == expected[count]
         assert 'XAI_API_KEY' not in os.environ
-        assert sys.argv[1:] == ['agent', '--no-leader', 'stdio']
+        if mode == 'leader' and '--leader' in sys.argv:
+            assert sys.argv[1:] == ['agent', '--leader', '--leader-socket', os.path.join(os.path.dirname(sys.argv[0]), 'leader.sock'), 'stdio']
+        else:
+            assert sys.argv[1:] == ['agent', '--no-leader', 'stdio']
         count += 1
         if mode == 'timeout':
             time.sleep(10)
         if mode == 'reverse':
             print(json.dumps({'jsonrpc':'2.0','id':900,'method':'session/request_permission','params':{}}), flush=True)
             continue
-        if mode == 'auth' and count == 3:
-            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32000,'message':'Authentication required'}}), flush=True)
+        if mode in ['auth', 'server'] and count == 3:
+            print(json.dumps({'jsonrpc':'2.0','id':request['id'],'error':{'code':-32000,'message':'Authentication required' if mode == 'auth' else 'Billing service unavailable'}}), flush=True)
             continue
         if count == 1:
             result = {'protocolVersion':1}
@@ -87,6 +90,9 @@ private func grokFixture(_ directory: URL, mode: String) throws -> URL {
             result = json.loads('\(grokBilling)')
         else:
             result = {'methodId':'cached_token','email':'person@example.com','principalType':'User','teamId':'11111111-1111-1111-1111-111111111111'}
+            if mode == 'leader' and '--no-leader' in sys.argv:
+                assert count == 2
+                result = {}
             if mode == 'switch' and count == 4:
                 result['teamId'] = '22222222-2222-2222-2222-222222222222'
         print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}), flush=True)
@@ -97,7 +103,7 @@ private func grokFixture(_ directory: URL, mode: String) throws -> URL {
 @Test func grokTransportReadsOnlyBillingAndRejectsAccountSwitchAndInteraction() async throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    for mode in ["success", "switch", "reverse", "auth", "timeout"] {
+    for mode in ["success", "switch", "reverse", "auth", "server", "timeout"] {
         let executable = try grokFixture(root, mode: mode)
         let adapter = GrokAdapter(executable: executable, timeout: mode == "timeout" ? 0.3 : 5)
         do {
@@ -107,6 +113,7 @@ private func grokFixture(_ directory: URL, mode: String) throws -> URL {
         } catch {
             #expect(mode != "success")
             if mode == "auth" { #expect(error as? UsageError == .authentication) }
+            if mode == "server" { #expect(error as? UsageError == .server) }
             if mode == "timeout" { #expect(error as? UsageError == .timeout) }
             if mode == "switch" {
                 #expect(error as? UsageError == .accountChanged("person@example.com · 11111111-1111-1111-1111-111111111111"))
@@ -121,4 +128,23 @@ func grokLiveReadOnlySmoke() async throws {
     #expect(snapshot.windows.count == 1)
     #expect(snapshot.identity != nil)
     print("Live Grok: \(snapshot.windows[0].usedPercent)% used; reset \(String(describing: snapshot.windows[0].resetsAt))")
+}
+
+@Test func grokRecoversOnlyThePinnedIdentityFromAnExistingLeader() async throws {
+    let root = URL(fileURLWithPath: "/tmp").appendingPathComponent(UUID().uuidString)
+    try Paths.prepare(root); defer { try? FileManager.default.removeItem(at: root) }
+    let socket = root.appendingPathComponent("leader.sock")
+    let makeSocket = Process()
+    makeSocket.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+    makeSocket.arguments = ["-c", "import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])", socket.path]
+    try makeSocket.run(); makeSocket.waitUntilExit(); try #require(makeSocket.terminationStatus == 0)
+    let cli = try grokFixture(root, mode: "leader")
+    let adapter = GrokAdapter(executable: cli, timeout: 5, leaderSocket: socket)
+    var account = Account(name: "Work", kind: .grokSubscription)
+    await #expect(throws: UsageError.authentication) { try await adapter.fetch(account: account, now: grokNow) }
+    account.expectedIdentity = "another@example.com"
+    await #expect(throws: UsageError.accountChanged("another@example.com")) { try await adapter.fetch(account: account, now: grokNow) }
+    account.expectedIdentity = "person@example.com · 11111111-1111-1111-1111-111111111111"
+    let restored = try await adapter.fetch(account: account, now: grokNow)
+    #expect(restored.identity == account.expectedIdentity)
 }

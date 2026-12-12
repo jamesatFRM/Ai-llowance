@@ -520,3 +520,30 @@ private actor QueuedSetupGate {
     #expect(Set(store.waitingForClaude.keys) == [first.id])
     await store.shutdown()
 }
+
+@Test @MainActor func unlockingResumesOnlyDueOrCredentialBlockedAccounts() async throws {
+    let root = try fixtureRoot(); defer { try? FileManager.default.removeItem(at: root) }
+    let cli = Account(name: "CLI", kind: .grokSubscription)
+    let api = Account(name: "API", kind: .vercelGateway)
+    actor Reader {
+        var counts: [UUID:Int] = [:]
+        func fetch(_ account: Account, at date: Date) throws -> Snapshot {
+            counts[account.id, default: 0] += 1
+            if account.kind == .vercelGateway { throw UsageError.rateLimited(3600) }
+            if counts[account.id] == 1 { throw UsageError.authentication }
+            return Snapshot(observedAt: date, identity: "one@example.com", source: "Fixture")
+        }
+    }
+    var pinned = cli; pinned.expectedIdentity = "one@example.com"
+    let reader = Reader()
+    let store = AppStore(root: root, monitor: false, fetch: { a, d in try await reader.fetch(a, at: d) })
+    store.accounts = [pinned,api]
+    store.refresh(); try await settle { !store.refreshing }
+    store.setScreenLocked(true); store.refresh(force: true)
+    #expect(!store.refreshing)
+    store.setScreenLocked(false); try await settle { !store.refreshing }
+    #expect(store.snapshots[cli.id]?.identity == pinned.expectedIdentity)
+    #expect(await reader.counts[api.id] == 1)
+    #expect(!store.needsSignIn(pinned))
+    await store.shutdown()
+}

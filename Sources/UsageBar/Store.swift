@@ -91,6 +91,8 @@ final class AppStore: ObservableObject {
     private let network = NWPathMonitor()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var sleeping = false
+    private var screenLocked = false
+    private var lockObservers: [NSObjectProtocol] = []
     private var readOnly = false
     private var shuttingDown = false
     private let costs = CostAdapter()
@@ -268,6 +270,12 @@ final class AppStore: ObservableObject {
         }
         rediscoverTools()
         guard monitor else { return }
+        screenLocked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        for (name, locked) in [("com.apple.screenIsLocked", true), ("com.apple.screenIsUnlocked", false)] {
+            lockObservers.append(DistributedNotificationCenter.default().addObserver(forName: .init(name), object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.setScreenLocked(locked) }
+            })
+        }
         network.pathUpdateHandler = { @Sendable [weak self] path in
             let offline = path.status != .satisfied
             Task { @MainActor in self?.updateConnectivity(offline: offline) }
@@ -287,6 +295,22 @@ final class AppStore: ObservableObject {
         workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.sleeping = false; self?.now = Date(); self?.refresh() }
         })
+    }
+    func setScreenLocked(_ locked: Bool) {
+        guard screenLocked != locked else { return }
+        screenLocked = locked
+        if locked {
+            refreshTask?.cancel()
+        } else {
+            for account in accounts {
+                let failure = refreshFailures[account.id]
+                if failure == .storage || (!account.kind.isAPI && failure == .authentication) {
+                    schedules[account.id]?.nextAttempt = Date()
+                }
+            }
+            refresh()
+        }
+        scheduleHeartbeat()
     }
     func updateConnectivity(offline: Bool) {
         let recovered = self.offline && !offline
@@ -360,7 +384,9 @@ final class AppStore: ObservableObject {
         if signingIn != nil || !waitingForClaude.isEmpty { return "Finish sign-in" }
         if refreshing { return "Updating…" }
         let active = accounts.filter { $0.enabled }
-        if active.contains(where: { errors[$0.id] != nil }) { return "Check accounts" }
+        let attention = active.filter { connectionState($0).needsAction }.count
+        if attention > 0 { return attention == 1 ? "1 account needs help" : "\(attention) accounts need help" }
+        if active.contains(where: { errors[$0.id] != nil }) { return "Retry scheduled" }
         guard !active.isEmpty else { return "Ready to connect" }
         let readings = active.compactMap { snapshots[$0.id]?.observedAt }
         guard readings.count == active.count, let oldest = readings.min() else { return "Waiting for readings" }
@@ -708,14 +734,6 @@ final class AppStore: ObservableObject {
                 catch { accounts[index] = original; throw error }
             }
             let connection = try claudeConnection()
-            if login || logout {
-                connectionVersions[account.id] = UUID()
-                authenticationRequired.insert(account.id)
-                snapshots[account.id] = nil; errors[account.id] = nil; schedules[account.id] = PollState()
-                clearCachedReading(account, preserveHistory: true)
-                claudeSignedIn[account.id] = false
-                try? FileManager.default.removeItem(at: Paths.feed(account.id, root: root))
-            }
             var project: URL?
             if chooseProject {
                 let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false
@@ -726,6 +744,19 @@ final class AppStore: ObservableObject {
             let completion = login ? root.appendingPathComponent("ClaudeConnections/\(account.id.uuidString)/Login-\(UUID().uuidString).result") : nil
             let launcher = try connection.launcher(account: account, login: login, project: project, logout: logout, loginOnly: login, completion: completion)
             guard openExternal(launcher) else { throw UsageError.unavailable("Could not open Terminal. Click Sign in to try again, or allow Terminal to open .command files.") }
+            if login || logout {
+                connectionVersions[account.id] = UUID()
+                authenticationRequired.insert(account.id)
+                errors[account.id] = nil; schedules[account.id] = PollState()
+                if logout || account.expectedIdentity == nil {
+                    snapshots[account.id] = nil
+                    clearCachedReading(account, preserveHistory: true)
+                } else if snapshots[account.id] != nil {
+                    cachedAccounts.insert(account.id)
+                }
+                claudeSignedIn[account.id] = false
+                try? FileManager.default.removeItem(at: Paths.feed(account.id, root: root))
+            }
             if let completion {
                 claudeCompletions[account.id] = completion
                 waitingForClaude[account.id] = Date()
@@ -759,6 +790,17 @@ final class AppStore: ObservableObject {
             } else if date.timeIntervalSince(started) >= 600 { cancelClaudeSignIn(account) }
         }
     }
+    func refreshFromToolbar() {
+        guard !refreshing, !paused, !offline, !demo, !sleeping, !screenLocked else { return }
+        rediscoverTools(force: false)
+        for account in accounts where account.enabled && errors[account.id] != nil {
+            if case .rateLimited = refreshFailures[account.id] { continue }
+            // Keep the rejection count so manual checks cannot postpone sign-in guidance.
+            schedules[account.id]?.nextAttempt = Date()
+        }
+        refresh(force: true)
+    }
+
     func retryConnection(_ account: Account) {
         guard !paused else { notice = "Resume automatic refresh before retrying this account."; return }
         guard !offline else { notice = "You’re offline. This account will retry when the connection returns."; return }
@@ -772,7 +814,7 @@ final class AppStore: ObservableObject {
     }
     func needsSignIn(_ account: Account) -> Bool {
         authenticationRequired.contains(account.id) || (account.kind == .claudeCode && claudeSignedIn[account.id] == false)
-            || (account.kind == .codex && !account.usesExistingCodex && snapshots[account.id] == nil && errors[account.id] == nil)
+            || (account.kind == .codex && !account.usesExistingCodex && account.expectedIdentity == nil && snapshots[account.id] == nil && errors[account.id] == nil)
     }
     func duplicateIdentity(_ account: Account) -> String? {
         guard let identity = snapshots[account.id]?.identity?.lowercased(), !identity.isEmpty else { return nil }
@@ -866,7 +908,7 @@ final class AppStore: ObservableObject {
         now = Date()
         defer { scheduleHeartbeat() }
         checkClaudeSignIns(at: now)
-        guard !shuttingDown, !demo, !paused, !sleeping, !removing, !offline else { return }
+        guard !shuttingDown, !demo, !paused, !sleeping, !screenLocked, !removing, !offline else { return }
         if refreshing {
             if force {
                 if let accountIDs { pendingAccountRetries.formUnion(accountIDs) }
@@ -934,7 +976,7 @@ final class AppStore: ObservableObject {
         guard accounts.contains(where: { $0.id == account.id && $0.credentialRevision == account.credentialRevision }) else { return }
         refreshingAccounts.insert(account.id)
         defer { refreshingAccounts.remove(account.id); now = Date() }
-        if Task.isCancelled || paused || sleeping || offline { return }
+        if Task.isCancelled || paused || sleeping || screenLocked || offline { return }
         guard accounts.contains(where: { $0.id == account.id && $0.enabled }), signingIn != account.id, waitingForClaude[account.id] == nil else { return }
         let version = connectionVersions[account.id]
         let start = Date()
@@ -974,7 +1016,12 @@ final class AppStore: ObservableObject {
         catch {
             guard !Task.isCancelled, connectionVersions[account.id] == version,
                   accounts.contains(where: { $0.id == account.id && $0.enabled }) else { return }
-            if [.authentication, .missingCredential, .forbidden].contains(error as? UsageError) { authenticationRequired.insert(account.id) }
+            let retrySession = account.expectedIdentity != nil && !account.kind.isAPI
+            schedule.failed(error, at: Date(), retrySession: retrySession)
+            let confirmedAuthFailure = error as? UsageError == .authentication && (!retrySession || schedule.sessionRejections == 3)
+            if confirmedAuthFailure || [.missingCredential, .forbidden].contains(error as? UsageError) {
+                authenticationRequired.insert(account.id)
+            }
             if let identityError = error as? UsageError {
                 switch identityError {
                 case .accountChanged, .duplicateAccount, .claudeDedicatedSignInRequired:
@@ -986,8 +1033,9 @@ final class AppStore: ObservableObject {
             }
             if error is URLError { networkFailures.insert(account.id) } else { networkFailures.remove(account.id) }
             refreshFailures[account.id] = error as? UsageError ?? .unavailable("Refresh failed")
-            errors[account.id] = safeMessage(error); schedule.failed(error, at: Date())
-            if account.kind == .claudeCode && error as? UsageError == .authentication {
+            errors[account.id] = schedule.sessionRejections == 1 || schedule.sessionRejections == 2
+                ? "Rechecking the saved sign-in automatically." : safeMessage(error)
+            if account.kind == .claudeCode && confirmedAuthFailure {
                 claudeSignedIn[account.id] = false
             }
         }
@@ -1066,6 +1114,8 @@ final class AppStore: ObservableObject {
         heartbeat?.cancel(); heartbeat = nil; network.cancel()
         for observer in workspaceObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
         workspaceObservers = []
+        for observer in lockObservers { DistributedNotificationCenter.default().removeObserver(observer) }
+        lockObservers = []
         refreshTask?.cancel(); loginTask?.cancel(); connectionTask?.cancel()
         diagnosticsTask?.cancel()
         notificationTask?.cancel()
@@ -1152,7 +1202,7 @@ final class AppStore: ObservableObject {
             for boundary in boundaries where boundary > date { delay = min(delay, boundary.timeIntervalSince(date)) }
         }
         if !waitingForClaude.isEmpty { delay = min(delay, 15) }
-        if !paused && !offline && !sleeping && !refreshing {
+        if !paused && !offline && !sleeping && !screenLocked && !refreshing {
             for account in accounts where account.enabled && signingIn != account.id && waitingForClaude[account.id] == nil {
                 delay = min(delay, max(1, (schedules[account.id]?.nextAttempt ?? date).timeIntervalSince(date)))
             }
@@ -1270,7 +1320,7 @@ final class AppStore: ObservableObject {
             if let data = try? JSONEncoder().encode(state), (try? Paths.readData(file)) != data { try? Paths.writePrivate(data, to: file) }
         }
         let alerts = pendingAlerts; pendingAlerts = []
-        guard notificationsEnabled, !alerts.isEmpty, !paused, !sleeping, !offline else { return }
+        guard notificationsEnabled, !alerts.isEmpty, !paused, !sleeping, !screenLocked, !offline else { return }
         let content = UNMutableNotificationContent()
         content.title = alerts.count == 1 ? alerts[0].title : "\(alerts.count) allowance updates"
         content.body = alerts.prefix(3).map { alert in
