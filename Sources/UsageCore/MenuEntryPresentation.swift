@@ -23,6 +23,12 @@ public enum MenuEntryPresentation {
         return value + (preferences.aggregation == .average ? " avg" : " lowest")
     }
     public static func title(_ entry: MenuEntry, preferences: MenuPreferences) -> String {
+        if preferences.compactMenuBar {
+            var compact = preferences
+            compact.weeklyMenuLabel = .none
+            compact.sessionMenuLabel = entry.showsSession ? .none : .short
+            return value(entry, preferences: compact).replacingOccurrences(of: " · ", with: "/")
+        }
         let name = preferences.showAccountNames && (preferences.display == .byAccount || entry.isBalance) ? "\(String(entry.label.prefix(12))) " : ""
         return name + value(entry, preferences: preferences)
     }

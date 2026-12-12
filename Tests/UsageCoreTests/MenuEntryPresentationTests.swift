@@ -122,3 +122,18 @@ import Testing
     #expect(!connection.saved)
     #expect(connection.title == "Available")
 }
+
+@Test func compactMenuPreservesSavedValuesAndRestoresLabels() throws {
+    var prefs = try JSONDecoder().decode(MenuPreferences.self, from: Data("{}".utf8))
+    #expect(!prefs.compactMenuBar)
+    var entry = MenuEntry(provider: .claude, label: "Work", remainingPercent: 97, accountCount: 1,
+                          primaryPeriod: "Week", sessionRemainingPercent: 0, showsSession: true)
+    entry.isLastKnown = true
+    prefs.compactMenuBar = true
+    prefs = try JSONDecoder().decode(MenuPreferences.self, from: JSONEncoder().encode(prefs))
+    #expect(MenuEntryPresentation.title(entry, preferences: prefs) == "~97%/0%")
+    prefs.showSessionInMenuBar = false
+    #expect(MenuEntryPresentation.title(entry, preferences: prefs) == "~97%")
+    prefs.compactMenuBar = false
+    #expect(MenuEntryPresentation.title(entry, preferences: prefs) == "Work ~97%")
+}

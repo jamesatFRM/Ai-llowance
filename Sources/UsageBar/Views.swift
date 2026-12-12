@@ -1700,20 +1700,21 @@ struct AccountsView: View {
         .font(.system(size: 13))
     }
     private var menuBarSettings: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let compact = store.menuPreferences.compactMenuBar
+        return VStack(alignment: .leading, spacing: 16) {
             GroupBox("Menu bar") {
                 VStack(alignment: .leading, spacing: 12) {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 14) {
+                        HStack(spacing: compact ? 4 : 14) {
                             if store.menuEntries.isEmpty { Label("Usage", systemImage: "chart.bar") }
                             ForEach(Array(store.menuEntries.enumerated()), id: \.offset) { _, entry in
-                                HStack(spacing: 4) {
-                                    ProviderMark(provider: entry.provider, size: ProviderImages.menuIconSize, isMenuBar: true)
+                                HStack(spacing: compact ? 2 : 4) {
+                                    ProviderMark(provider: entry.provider, size: compact ? 13 : ProviderImages.menuIconSize, isMenuBar: true)
                                     Text(MenuEntryPresentation.title(entry, preferences: store.menuPreferences))
                                         .foregroundStyle(store.menuPreferences.colorByAllowance && !entry.isBalance && entry.remainingPercent != nil ? Color(nsColor: .allowance(entry.remainingPercent!)) : NSColor.accountHex(entry.colorHex).map { Color(nsColor: $0) } ?? Color.primary)
                                 }
                             }
-                        }.font(.system(size: 12, weight: .medium)).monospacedDigit().padding(12)
+                        }.font(.system(size: compact ? 11 : 12, weight: .medium)).monospacedDigit().padding(12)
                     }.background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
                     Label("Live preview · changes appear immediately", systemImage: "menubar.rectangle")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
@@ -1726,8 +1727,13 @@ struct AccountsView: View {
                             ForEach(MenuDisplay.allCases) { mode in Text(mode.title).tag(mode) }
                         }.pickerStyle(.segmented).labelsHidden().frame(width: 300)
                     }
+                    Toggle("Compact menu bar", isOn: Binding(get: { compact }, set: { store.setCompactMenuBar($0) }))
+                    if compact {
+                        Text("Smaller icons and tighter spacing. Account names are hidden. Paired values show weekly / 5-hour remaining.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     if store.menuPreferences.display == .byAccount {
-                        Toggle("Show account names", isOn: Binding(get: { store.menuPreferences.showAccountNames }, set: { store.setShowAccountNames($0) }))
+                        Toggle("Show account names", isOn: Binding(get: { store.menuPreferences.showAccountNames }, set: { store.setShowAccountNames($0) })).disabled(compact)
                     } else {
                         HStack {
                             Text("Combined allowance")
@@ -1741,23 +1747,25 @@ struct AccountsView: View {
                     Toggle("Show 5-hour allowance", isOn: Binding(get: { store.menuPreferences.showSessionInMenuBar }, set: { store.setShowSessionInMenuBar($0) }))
                     Text("Show 5-hour usage beside weekly usage when the account reports a session limit. Verified Claude Ultra accounts may only report weekly limits.")
                         .font(.callout).foregroundStyle(.secondary)
-                    HStack {
-                        Text("Weekly label")
-                        Spacer()
-                        Picker("Weekly label", selection: Binding(get: { store.menuPreferences.weeklyMenuLabel }, set: { store.setWeeklyMenuLabel($0) })) {
-                            ForEach(WeeklyMenuLabel.allCases) { label in Text(label.title).tag(label) }
-                        }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
-                            .disabled(!store.menuPreferences.showSessionInMenuBar)
+                    if !compact {
+                        HStack {
+                            Text("Weekly label")
+                            Spacer()
+                            Picker("Weekly label", selection: Binding(get: { store.menuPreferences.weeklyMenuLabel }, set: { store.setWeeklyMenuLabel($0) })) {
+                                ForEach(WeeklyMenuLabel.allCases) { label in Text(label.title).tag(label) }
+                            }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                                .disabled(!store.menuPreferences.showSessionInMenuBar)
+                        }
+                        HStack {
+                            Text("5-hour label")
+                            Spacer()
+                            Picker("5-hour label", selection: Binding(get: { store.menuPreferences.sessionMenuLabel }, set: { store.setSessionMenuLabel($0) })) {
+                                ForEach(SessionMenuLabel.allCases) { label in Text(label.title).tag(label) }
+                            }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                        }
+                        Text("None hides the label, not the percentage. Weekly-only mode has no weekly label.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
-                    HStack {
-                        Text("5-hour label")
-                        Spacer()
-                        Picker("5-hour label", selection: Binding(get: { store.menuPreferences.sessionMenuLabel }, set: { store.setSessionMenuLabel($0) })) {
-                            ForEach(SessionMenuLabel.allCases) { label in Text(label.title).tag(label) }
-                        }.pickerStyle(.segmented).labelsHidden().frame(width: 190)
-                    }
-                    Text("None hides the label, not the percentage. Weekly-only mode has no weekly label.")
-                        .font(.callout).foregroundStyle(.secondary)
                     Divider()
                     Toggle("Color by allowance", isOn: Binding(get: { store.menuPreferences.colorByAllowance }, set: { store.setColorByAllowance($0) }))
                     Text("Cool colors turn warm as allowance runs low.")

@@ -96,11 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
         }
         button.image = nil
         let title = NSMutableAttributedString(string: "")
-        let menuFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let compact = store.menuPreferences.compactMenuBar
+        let menuFont = NSFont.monospacedDigitSystemFont(ofSize: compact ? 11 : 12, weight: .medium)
         var descriptions: [String] = []
         for (index, entry) in entries.enumerated() {
-            if index > 0 { title.append(NSAttributedString(string: "   ")) }
+            if index > 0 { title.append(NSAttributedString(string: compact ? " " : "   ")) }
             if let image = ProviderImages.menuImage(entry.provider) {
+                if compact { image.size = NSSize(width: 13, height: 13) }
                 let attachment = NSTextAttachment()
                 attachment.attachmentCell = NSTextAttachmentCell(imageCell: image)
                 let icon = NSMutableAttributedString(attachment: attachment)
@@ -115,7 +117,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
             if entry.isLastKnown { color = .secondaryLabelColor }
             else if store.menuPreferences.colorByAllowance, !entry.isBalance, let percent = entry.remainingPercent { color = .allowance(percent) }
             else { color = NSColor.accountHex(entry.colorHex) ?? .labelColor }
-            title.append(NSAttributedString(string: " " + MenuEntryPresentation.title(entry, preferences: store.menuPreferences), attributes: [.foregroundColor: color]))
+            title.append(NSAttributedString(string: (compact ? " " : " ") + MenuEntryPresentation.title(entry, preferences: store.menuPreferences), attributes: [.foregroundColor: color]))
             descriptions.append(entry.isBalance ? "\(entry.label): \(entry.balanceUSD?.formatted(.currency(code: "USD")) ?? "balance unavailable")"
                 : entry.isUnlimited ? "\(entry.label): unlimited allowance" : entry.remainingPercent == nil
                 ? "\(entry.label): allowance unavailable"
